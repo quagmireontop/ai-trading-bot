@@ -139,9 +139,9 @@ export function createMcpServer() {
 
   server.registerTool('set_bot_strategy', {
     title: 'Set what the bot trades',
-    description: 'Switches the autonomous paper bot between "signals" (news + momentum on the watchlist) and "screen" (hold the top N matches of a screener query in equal dollar amounts, rebalanced every rebalance_days trading days). In screen mode the bot only sells positions it bought itself. Confirm with the user before switching.',
+    description: 'Switches the autonomous paper bot between "signals" (news + momentum on the watchlist), "screen" (hold the top N matches of a screener query in equal dollar amounts, rebalanced every rebalance_days trading days) and "codex" (the owner\'s Codex rebalanced strategy from TradingView: LTC/USD on 1-hour bars, buys when EMA 9 crosses above VWAP in an uptrend, sells on a tight ATR trailing stop or the opposite signal, buy side only, checked every minute around the clock, MAX_POSITION_USD per trade). In screen mode the bot only sells positions it bought itself. Confirm with the user before switching.',
     inputSchema: {
-      mode: z.enum(['signals', 'screen']),
+      mode: z.enum(['signals', 'screen', 'codex']),
       q: query.optional().describe('Screen mode: screener query, same syntax as scan_stocks'),
       universe: z.union([z.enum(['large_caps', 'sector_etfs', 'watchlist']), z.array(z.string())]).optional(),
       order: z.string().optional().describe('Field to rank matches by (default return_20d)'),
@@ -158,10 +158,10 @@ export function createMcpServer() {
 
   server.registerTool('run_backtest', {
     title: 'Backtest a strategy',
-    description: 'Backtests one strategy on one symbol over daily price history (long-only, trades at next day\'s open, fees included) and compares it with buy-and-hold. Returns total/annual return, max drawdown, Sharpe, win rate and trades. Past results do not predict future returns; news sentiment is not part of backtests.',
+    description: 'Backtests one strategy on one symbol over daily price history (long-only, trades at next day\'s open, fees included) and compares it with buy-and-hold. "codex" is different: it always tests LTC/USD on hourly bars, fills at the signal bar\'s close like the TradingView script (days still counts trading days, 252 = 1 year). Returns total/annual return, max drawdown, Sharpe, win rate and trades. Past results do not predict future returns; news sentiment is not part of backtests.',
     inputSchema: {
       symbol: z.string(),
-      strategy: z.enum(['sma_crossover', 'rsi', 'momentum', 'breakout']).default('sma_crossover'),
+      strategy: z.enum(['sma_crossover', 'rsi', 'momentum', 'breakout', 'codex']).default('sma_crossover'),
       params: z.record(z.string(), z.number()).optional().describe('Strategy parameters, e.g. {"fast": 10, "slow": 30}. Omit for defaults.'),
       days: z.number().int().min(60).max(2500).default(500).describe('Trading days of history (252 ≈ 1 year)'),
       capital: z.number().positive().default(10000),

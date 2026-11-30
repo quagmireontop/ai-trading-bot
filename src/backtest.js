@@ -2,6 +2,7 @@
 // Long-only, one position per symbol, signals act at the NEXT day's open so the
 // test never uses information it wouldn't have had at the time.
 import * as broker from './broker.js';
+import * as codex from './codex.js';
 
 const sma = (arr, i, n) => {
   if (i + 1 < n) return null;
@@ -166,10 +167,20 @@ export function simulate(bars, strategyKey, params = {}, { capital = 10000, feeB
 }
 
 export async function runBacktest({ symbol, strategy = 'sma_crossover', params = {}, days = 500, capital = 10000, feeBps = 5 }) {
+  if (strategy === 'codex') return runCodexBacktest({ params, days, capital, feeBps });
   if (!symbol) throw new Error('symbol is required');
   days = Math.max(60, Math.min(2500, Math.round(Number(days) || 500)));
   const bars = await broker.getBars(symbol, days);
   return { symbol: symbol.toUpperCase(), ...simulate(bars, strategy, params, { capital: Number(capital) || 10000, feeBps: Number(feeBps) || 0 }) };
+}
+
+// The Codex strategy runs on hourly LTC/USD bars, whatever symbol is typed in.
+// `days` is trading days like the other strategies (252 = 1 year); crypto trades
+// every day, so that's turned into calendar days of hourly bars.
+async function runCodexBacktest({ params, days, capital, feeBps }) {
+  days = Math.max(60, Math.min(2500, Math.round(Number(days) || 252)));
+  const bars = await broker.getCryptoBars(codex.SYMBOL, Math.round((days * 365) / 252) * 24);
+  return { symbol: codex.SYMBOL, ...codex.simulate(bars, params, { capital: Number(capital) || 10000, feeBps: Number(feeBps) || 0 }) };
 }
 
 // Runs every strategy with default settings on one symbol, best first.
@@ -184,5 +195,8 @@ export async function compareStrategies({ symbol, days = 500, capital = 10000 })
 }
 
 export function listStrategies() {
-  return Object.entries(STRATEGIES).map(([key, s]) => ({ key, name: s.name, description: s.description, params: s.params }));
+  return [
+    ...Object.entries(STRATEGIES).map(([key, s]) => ({ key, name: s.name, description: s.description, params: s.params })),
+    { key: 'codex', name: codex.NAME, description: `${codex.DESCRIPTION} Always tests ${codex.SYMBOL}, whatever symbol is entered.`, params: codex.PARAMS },
+  ];
 }
