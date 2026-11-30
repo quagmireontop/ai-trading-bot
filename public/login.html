@@ -17,6 +17,11 @@
     .login { max-width: 360px; margin: 12vh auto 0; padding: 0 16px; }
     .login .card { display: grid; gap: 14px; padding: 24px; }
     .login .brand { justify-content: center; margin-bottom: 4px; }
+    .login .alpaca { display: block; text-align: center; text-decoration: none; padding: 10px 14px; border-radius: 8px; background: #fcd72b; color: #111; font-weight: 600; }
+    .login .or { text-align: center; margin: 0; }
+    #pwBox { display: grid; gap: 10px; }
+    #pwBox[hidden] { display: none; }
+    #alpacaBox p { margin: 8px 0 0; }
   </style>
 </head>
 <body>
@@ -26,14 +31,38 @@
         <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M6 22l6-7 5 4 9-11" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>AI Trading Bot</span>
       </div>
-      <label>Password<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+      <div id="alpacaBox" hidden>
+        <a class="alpaca" href="/auth/alpaca">Sign in with Alpaca</a>
+        <p class="small muted">Connects your own Alpaca <b>paper</b> account (fake money). The bot trades only that account, with your own settings.</p>
+      </div>
+      <p id="or" class="small muted or" hidden>or</p>
+      <div id="pwBox" hidden>
+        <label>Password<input type="password" name="password" autocomplete="current-password"></label>
+        <button type="submit">Log in</button>
+      </div>
       <div id="err" class="neg small" hidden></div>
-      <button type="submit">Log in</button>
+      <div id="note" class="small muted" hidden></div>
     </form>
   </main>
   <script>
-    const e = new URLSearchParams(location.search).get('error');
-    if (e) { const el = document.getElementById('err'); el.hidden = false; el.textContent = e === 'locked' ? 'Too many attempts. Try again in 15 minutes.' : 'Wrong password.'; }
+    const $ = (id) => document.getElementById(id);
+    const params = new URLSearchParams(location.search);
+    const msgs = {
+      locked: 'Too many attempts. Try again in 15 minutes.', wrong: 'Wrong password.',
+      denied: 'Alpaca sign-in was cancelled.', state: 'That sign-in link expired. Please try again.',
+      alpaca: "Couldn't finish signing in with Alpaca. Please try again.", full: 'This bot is not taking new people right now.',
+    };
+    const e = params.get('error');
+    if (e) { $('err').hidden = false; $('err').textContent = msgs[e] || 'Something went wrong.'; }
+    if (params.get('disconnected')) { $('note').hidden = false; $('note').textContent = 'Your Alpaca account is disconnected and your bot is stopped.'; }
+    fetch('/auth/options').then((r) => r.json()).then((o) => {
+      $('alpacaBox').hidden = !o.alpaca;
+      $('pwBox').hidden = !o.password;
+      $('or').hidden = !(o.alpaca && o.password);
+      const pw = document.querySelector('[name=password]');
+      pw.required = o.password;
+      if (o.password && !o.alpaca) pw.focus();
+    });
   </script>
 </body>
 </html>

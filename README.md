@@ -76,6 +76,31 @@ The repo includes a `Dockerfile` and `railway.json`, so it deploys to Railway as
 Without `DASHBOARD_PASSWORD` set, anyone with the link could see the account and trade,
 so never deploy without it.
 
+## Let other people use it (Sign in with Alpaca)
+
+Anyone with an Alpaca account can sign in with Alpaca and get their own bot: it trades
+**their own paper account** with their own strategy, stop-loss, activity feed and phone
+alerts. Nobody shares your keys or sees your account. The site only ever asks Alpaca for a
+paper account (`env=paper`), and the live trading endpoint is still not wired in.
+
+1. Log in at https://app.alpaca.markets, open **Alpaca Connect › My Developed Apps ›
+   Submit your app**. Use your site's address, and add this redirect URI exactly:
+   `https://<your-site>/auth/alpaca/callback`. You get a **Client ID** and **Client Secret**.
+2. In Railway › Variables add `ALPACA_OAUTH_CLIENT_ID`, `ALPACA_OAUTH_CLIENT_SECRET`
+   and (if not already set) `SESSION_SECRET` (a long random string; it also encrypts the
+   stored Alpaca tokens, so don't change it or everyone has to sign in again).
+3. Optional: `MAX_USERS=20` to cap how many people can sign in.
+4. Redeploy. The login page now shows **Sign in with Alpaca**. Your password login still
+   works and still uses your own `ALPACA_*` keys.
+
+Notes:
+- The Claude / MCP link only controls the owner's account; signed-in people don't see it.
+- Their bot keeps running on the server after they close the page, until they turn it off
+  or press **Disconnect** (which deletes their stored token).
+- Alpaca reviews Connect apps. Paper accounts work with the client ID straight away; live
+  trading for other people would need Alpaca's approval (this app doesn't do live anyway).
+  If you ever charge money for it, Alpaca requires you to say so and get written approval.
+
 ## Phone alerts
 
 The site can push a notification to your phone for every trade (bot, Claude or the site),

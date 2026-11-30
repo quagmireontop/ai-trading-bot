@@ -2,12 +2,17 @@
 // otherwise runs a simulated $100k demo portfolio so everything still works.
 import { config, demoMode } from './config.js';
 import { read, write } from './store.js';
+import { currentUser } from './context.js';
 
-const headers = () => ({
-  'APCA-API-KEY-ID': config.alpaca.keyId,
-  'APCA-API-SECRET-KEY': config.alpaca.secretKey,
-  'Content-Type': 'application/json',
-});
+// Someone signed in with Alpaca: use their OAuth token. Otherwise the owner's keys.
+const headers = () => {
+  const token = currentUser()?.token;
+  return token
+    ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    : { 'APCA-API-KEY-ID': config.alpaca.keyId, 'APCA-API-SECRET-KEY': config.alpaca.secretKey, 'Content-Type': 'application/json' };
+};
+// Simulated portfolio only for the owner without keys; signed-in people are always real paper.
+export const isDemo = () => !currentUser()?.token && demoMode;
 
 async function alpaca(base, path, { method = 'GET', body } = {}) {
   const res = await fetch(base + path, { method, headers: headers(), body: body ? JSON.stringify(body) : undefined });
@@ -50,7 +55,7 @@ function demoState() {
 
 // ---------- Public API ----------
 export async function getAccount() {
-  if (!demoMode) {
+  if (!isDemo()) {
     const a = await trading('/v2/account');
     return { mode: 'paper', cash: +a.cash, equity: +a.equity, buyingPower: +a.buying_power, lastEquity: +a.last_equity, status: a.status };
   }
@@ -61,7 +66,7 @@ export async function getAccount() {
 }
 
 export async function getPositions() {
-  if (!demoMode) {
+  if (!isDemo()) {
     const list = await trading('/v2/positions');
     return list.map((p) => ({
       symbol: p.symbol, qty: +p.qty, avgPrice: +p.avg_entry_price, price: +p.current_price,
@@ -79,7 +84,7 @@ export async function getPositions() {
 }
 
 export async function getOrders(limit = 50) {
-  if (!demoMode) {
+  if (!isDemo()) {
     const list = await trading(`/v2/orders?status=all&limit=${limit}&direction=desc`);
     return list.map((o) => ({
       id: o.id, symbol: o.symbol, side: o.side, type: o.type, qty: o.qty ? +o.qty : null, notional: o.notional ? +o.notional : null,
@@ -92,7 +97,7 @@ export async function getOrders(limit = 50) {
 
 export async function getQuote(symbol) {
   symbol = symbol.toUpperCase();
-  if (!demoMode) {
+  if (!isDemo()) {
     const s = await market(`/v2/stocks/${encodeURIComponent(symbol)}/snapshot?feed=iex`);
     const price = s.latestTrade?.p ?? s.dailyBar?.c;
     const prev = s.prevDailyBar?.c;
@@ -106,7 +111,7 @@ export async function getQuote(symbol) {
 
 export async function getBars(symbol, days = 30) {
   symbol = symbol.toUpperCase();
-  if (!demoMode) {
+  if (!isDemo()) {
     const start = new Date(Date.now() - (days * 1.6 + 5) * 86400000).toISOString().slice(0, 10);
     const bars = [];
     let token = '';
@@ -129,7 +134,7 @@ export async function getBarsMulti(symbols, days = 500) {
   const hit = multiCache.get(key);
   if (hit && Date.now() - hit.at < 3600000) return hit.data;
   const out = {};
-  if (demoMode) {
+  if (isDemo()) {
     for (const s of symbols) out[s] = demoBars(s, days);
   } else {
     const start = new Date(Date.now() - (days * 1.6 + 5) * 86400000).toISOString().slice(0, 10);
@@ -159,7 +164,7 @@ export async function placeOrder({ symbol, side, qty, notional, type = 'market',
     throw new Error(`Order value $${orderValue.toFixed(2)} is over the MAX_POSITION_USD safety limit of $${config.bot.maxPositionUsd}`);
   }
 
-  if (!demoMode) {
+  if (!isDemo()) {
     const body = { symbol, side, type, time_in_force: 'day' };
     if (notional) body.notional = String(notional); else body.qty = String(qty);
     if (type === 'limit') body.limit_price = String(limitPrice);
@@ -192,7 +197,7 @@ export async function placeOrder({ symbol, side, qty, notional, type = 'market',
 }
 
 export async function cancelOrder(id) {
-  if (!demoMode) {
+  if (!isDemo()) {
     await trading(`/v2/orders/${encodeURIComponent(id)}`, { method: 'DELETE' });
     return { id, status: 'cancel_requested' };
   }
@@ -200,7 +205,7 @@ export async function cancelOrder(id) {
 }
 
 export async function getMarketClock() {
-  if (!demoMode) {
+  if (!isDemo()) {
     const c = await trading('/v2/clock');
     return { isOpen: c.is_open, nextOpen: c.next_open, nextClose: c.next_close };
   }
@@ -209,7 +214,7 @@ export async function getMarketClock() {
 
 // Alpaca's free news API (Benzinga headlines). Only available with keys.
 export async function getBrokerNews(symbols = [], limit = 30) {
-  if (demoMode) return [];
+  if (isDemo()) return [];
   const q = symbols.length ? `&symbols=${symbols.join(',')}` : '';
   const r = await market(`/v1beta1/news?limit=${limit}${q}`);
   return (r.news || []).map((n) => ({

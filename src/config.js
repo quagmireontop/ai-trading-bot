@@ -36,6 +36,19 @@ export const config = {
     // Paper trading only. The live endpoint is deliberately not configurable.
     tradingUrl: 'https://paper-api.alpaca.markets',
     dataUrl: 'https://data.alpaca.markets',
+    // "Sign in with Alpaca" (OAuth). Register an app at https://app.alpaca.markets/connect.
+    // People who sign in are always connected to their PAPER account (env=paper).
+    oauth: {
+      clientId: env.ALPACA_OAUTH_CLIENT_ID || '',
+      clientSecret: env.ALPACA_OAUTH_CLIENT_SECRET || '',
+      // Must exactly match a redirect URI saved on the Alpaca app. Defaults to
+      // <this site>/auth/alpaca/callback, worked out from the request.
+      redirectUri: env.ALPACA_OAUTH_REDIRECT_URI || '',
+      authorizeUrl: 'https://app.alpaca.markets/oauth/authorize',
+      tokenUrl: 'https://api.alpaca.markets/oauth/token',
+      // 0 = no limit on how many people can sign in.
+      maxUsers: num(env.MAX_USERS, 0),
+    },
   },
   bot: {
     autoTrade: env.AUTO_TRADE === 'true',
@@ -48,3 +61,10 @@ export const config = {
 };
 
 export const demoMode = !(config.alpaca.keyId && config.alpaca.secretKey);
+
+// Sign in with Alpaca needs the OAuth app details plus SESSION_SECRET, which signs
+// logins and encrypts the stored tokens.
+export const oauthEnabled = !!(config.alpaca.oauth.clientId && config.alpaca.oauth.clientSecret && config.sessionSecret);
+if (config.alpaca.oauth.clientId && !oauthEnabled) {
+  console.warn('Sign in with Alpaca is off: set ALPACA_OAUTH_CLIENT_SECRET and SESSION_SECRET too.');
+}

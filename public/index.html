@@ -26,6 +26,8 @@
       <span class="label">Autonomous bot</span>
       <label class="switch"><input type="checkbox" id="botToggle"><span></span></label>
       <button id="runBot" class="ghost">Run once</button>
+      <span id="whoami" class="small muted" hidden></span>
+      <form id="disconnect" method="post" action="/auth/alpaca/disconnect" hidden onsubmit="return confirm('Disconnect your Alpaca account? Your bot stops trading until you sign in again.')"><button type="submit" class="small link" title="Forget your Alpaca sign-in and stop your bot">Disconnect</button></form>
       <a id="logout" href="/logout" class="small muted" hidden>Log out</a>
     </div>
   </header>
@@ -173,7 +175,7 @@
         <p class="muted small">Keep the topic name private: anyone who knows it can read your alerts.</p>
       </section>
 
-      <section class="card span3">
+      <section id="claudeCard" class="card span3">
         <div class="card-head"><h2>Connect Claude</h2></div>
         <p class="small">Claude can read news, check signals and place paper trades with the same tools this page uses. Everything it does shows up in Activity.</p>
         <div id="localMcp">

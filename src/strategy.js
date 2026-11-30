@@ -5,6 +5,8 @@ import * as broker from './broker.js';
 import { fetchAllNews } from './news.js';
 import { summarizeTrends } from './trends.js';
 import { read, write, logActivity, getActivity } from './store.js';
+import { currentUser, runAs } from './context.js';
+import { listAccounts } from './accounts.js';
 import { scan, parseQuery } from './screener.js';
 
 const clamp = (x, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -81,7 +83,7 @@ export function botStatus() {
   const s = read('bot', {});
   const mode = s.mode === 'screen' && s.screen?.q ? 'screen' : 'signals';
   return {
-    enabled: s.enabled ?? config.bot.autoTrade,
+    enabled: s.enabled ?? (currentUser() ? false : config.bot.autoTrade), // AUTO_TRADE is the owner's default only
     mode,
     intervalMinutes: config.bot.intervalMinutes,
     maxPositionUsd: config.bot.maxPositionUsd,
@@ -295,18 +297,23 @@ export function setBotEnabled(enabled, source) {
   return botStatus();
 }
 
-// Called once by the website server: checks every minute whether a cycle is due.
+// Called once by the website server: every minute, checks whether a cycle is due for
+// the owner's bot and for each person who signed in with Alpaca, one after another.
 export function startScheduler() {
-  let running = false;
+  const running = new Set();
   const since = (t) => (t ? Date.now() - new Date(t).getTime() : Infinity);
-  const tick = async () => {
+  const tickOne = async (key) => {
     const s = botStatus();
-    if (!s.enabled || running) return;
+    if (!s.enabled || running.has(key)) return;
     const cycleDue = since(s.lastRun) >= s.intervalMinutes * 60000;
     const riskDue = s.risk.enabled && since(s.risk.lastCheck) >= RISK_CHECK_MINUTES * 60000;
     if (!cycleDue && !riskDue) return;
-    running = true;
-    try { await (cycleDue ? runBotCycle('bot') : checkRisk('bot')); } catch (e) { logActivity('bot', 'error', { error: e.message }); } finally { running = false; }
+    running.add(key);
+    try { await (cycleDue ? runBotCycle('bot') : checkRisk('bot')); } catch (e) { logActivity('bot', 'error', { error: e.message }); } finally { running.delete(key); }
+  };
+  const tick = async () => {
+    await tickOne('owner');
+    for (const user of listAccounts()) await runAs(user, () => tickOne(user.id));
   };
   setInterval(tick, 60000).unref();
   setTimeout(tick, 5000).unref();

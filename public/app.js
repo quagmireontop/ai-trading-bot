@@ -31,10 +31,13 @@ const emptyRow = (cols, text) => `<tr><td colspan="${cols}" class="empty">${text
 async function loadStatus() {
   const s = await api('/status');
   $('#logout').hidden = !s.loginEnabled;
+  if (s.alpacaAccount) { $('#whoami').hidden = false; $('#whoami').textContent = `Alpaca paper ${s.alpacaAccount}`; }
+  $('#disconnect').hidden = !s.alpacaAccount;
+  $('#claudeCard').hidden = !s.owner; // the Claude link controls the owner's account only
   if (s.mcpUrl) { $('#remoteMcp').hidden = false; $('#mcpUrl').textContent = s.mcpUrl; }
   const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  $('#localMcp').hidden = !!s.mcpUrl || !isLocal;
-  $('#mcpMissing').hidden = !!s.mcpUrl || isLocal;
+  $('#localMcp').hidden = !!s.mcpUrl || !isLocal || !s.owner;
+  $('#mcpMissing').hidden = !!s.mcpUrl || isLocal || !s.owner;
   if (s.mcpScript) $('#mcpConfig').textContent = `"trading-bot": { "command": "node", "args": [${JSON.stringify(s.mcpScript)}] }`;
   $('#mode').textContent = s.demoMode ? 'DEMO' : 'PAPER';
   $('#mode').className = `badge ${s.demoMode ? 'warn' : ''}`;

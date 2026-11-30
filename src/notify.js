@@ -4,6 +4,7 @@
 // random and acts like a password: anyone who knows it can read the alerts.
 import crypto from 'node:crypto';
 import { read, write } from './store.js';
+import { currentUser } from './context.js';
 
 const SERVER = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '');
 const usd = (n) => `$${(+n).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
@@ -15,8 +16,9 @@ export function notifySettings() {
     s = { enabled: false, topic: `tradingbot-${crypto.randomBytes(9).toString('base64url')}`, ...(s || {}) };
     write('notify', s);
   }
-  const topic = process.env.NTFY_TOPIC || s.topic;
-  return { enabled: !!process.env.NTFY_TOPIC || !!s.enabled, topic, server: SERVER, url: `${SERVER}/${topic}` };
+  const envTopic = currentUser() ? '' : process.env.NTFY_TOPIC; // NTFY_TOPIC is the owner's phone only
+  const topic = envTopic || s.topic;
+  return { enabled: !!envTopic || !!s.enabled, topic, server: SERVER, url: `${SERVER}/${topic}` };
 }
 
 export function setNotifyEnabled(enabled) {
@@ -55,7 +57,7 @@ export async function sendPush(msg) {
   const site = process.env.PUBLIC_URL || (process.env.RAILWAY_PUBLIC_DOMAIN && `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`);
   const headers = { Title: msg.title, Tags: msg.tags || '', Priority: String(msg.priority || 3) };
   if (site) headers.Click = site;
-  if (process.env.NTFY_TOKEN) headers.Authorization = `Bearer ${process.env.NTFY_TOKEN}`;
+  if (process.env.NTFY_TOKEN && !currentUser()) headers.Authorization = `Bearer ${process.env.NTFY_TOKEN}`;
   const res = await fetch(s.url, { method: 'POST', headers, body: msg.body || '' })
     .catch((e) => { throw new Error(`Couldn't reach ${SERVER}: ${e.cause?.message || e.message}`); });
   if (!res.ok) throw new Error(`ntfy ${res.status}: ${await res.text()}`);
