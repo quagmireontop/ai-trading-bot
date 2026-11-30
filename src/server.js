@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { config, demoMode, ROOT } from './config.js';
+import { config, demoMode, oauthEnabled, ROOT } from './config.js';
 import * as broker from './broker.js';
 import { getNews } from './news.js';
 import { getTrends, analyzeSymbol, getSignals, botStatus, setBotEnabled, setBotStrategy, setBotRisk, runBotCycle, startScheduler } from './strategy.js';
@@ -12,7 +12,7 @@ import { createMcpServer } from './tools.js';
 import { notifySettings, setNotifyEnabled, sendPush, formatActivity } from './notify.js';
 import { runBacktest, compareStrategies, listStrategies } from './backtest.js';
 import { scan, backtestScan, listFields } from './screener.js';
-import { loginEnabled, requireAuth, requirePageAuth, handleLogin, handleLogout, mcpAllowed } from './auth.js';
+import { loginEnabled, passwordEnabled, loginOptions, requireAuth, requirePageAuth, handleLogin, handleLogout, mcpAllowed, startAlpacaLogin, finishAlpacaLogin, disconnectAlpaca } from './auth.js';
 
 export const app = express();
 app.set('trust proxy', 1); // cloud hosts put a proxy in front; needed for secure cookies
@@ -24,6 +24,10 @@ app.get('/healthz', (req, res) => res.json({ ok: true }));
 app.get('/login', (req, res, next) => (loginEnabled() ? page('login.html')(req, res, next) : res.redirect('/')));
 app.post('/login', handleLogin);
 app.get('/logout', handleLogout);
+app.get('/auth/options', (req, res) => res.json(loginOptions()));
+app.get('/auth/alpaca', startAlpacaLogin);
+app.get('/auth/alpaca/callback', finishAlpacaLogin);
+app.post('/auth/alpaca/disconnect', disconnectAlpaca);
 app.get(['/', '/index.html'], requirePageAuth, page('index.html'));
 app.use(express.static(path.join(ROOT, 'public'), { index: false }));
 
@@ -37,7 +41,16 @@ const route = (fn) => async (req, res) => {
 
 const api = express.Router();
 api.use(requireAuth);
-api.get('/status', route(async (r) => ({ mcpUrl: config.mcpSecret ? `${r.protocol}://${r.get('host')}/mcp/${config.mcpSecret}` : null, mcpScript: path.join(ROOT, 'src', 'mcp-stdio.js'), demoMode, paperOnly: true, loginEnabled: loginEnabled(), remoteMcp: !!config.mcpSecret, clock: await broker.getMarketClock().catch(() => null), bot: botStatus() })));
+api.get('/status', route(async (r) => {
+  const owner = !!r.who?.owner; // the Claude/MCP link only ever controls the owner's account
+  return {
+    mcpUrl: owner && config.mcpSecret ? `${r.protocol}://${r.get('host')}/mcp/${config.mcpSecret}` : null,
+    mcpScript: owner ? path.join(ROOT, 'src', 'mcp-stdio.js') : null,
+    demoMode: broker.isDemo(), paperOnly: true, loginEnabled: loginEnabled(), remoteMcp: owner && !!config.mcpSecret,
+    owner, alpacaAccount: r.who?.user ? r.who.user.accountNumber : null,
+    clock: await broker.getMarketClock().catch(() => null), bot: botStatus(),
+  };
+}));
 api.get('/account', route(() => broker.getAccount()));
 api.get('/positions', route(() => broker.getPositions()));
 api.get('/orders', route(() => broker.getOrders(50)));
@@ -104,6 +117,7 @@ if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLTo
     }
     console.log(`AI trading bot running at http://localhost:${config.port}`);
     console.log(demoMode ? 'Mode: DEMO (no Alpaca keys found, simulated portfolio)' : 'Mode: Alpaca PAPER trading');
+    if (oauthEnabled) console.log('Sign in with Alpaca: on (each person trades their own paper account)');
     if (!loginEnabled()) console.log('Tip: set DASHBOARD_PASSWORD before putting this on the internet.');
     startScheduler();
   });

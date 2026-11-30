@@ -165,3 +165,5 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 .risk-form select { padding: 4px 6px; }
 .risk-form #riskMsg { flex-basis: 100%; }
 .risk-form select, .risk-form input[type=checkbox] { width: auto; }
+#disconnect { display: inline; }
+#disconnect[hidden] { display: none; }
