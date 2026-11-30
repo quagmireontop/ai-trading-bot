@@ -31,5 +31,6 @@ test('validates parameters and strategy names', () => {
   const s = series(Array.from({ length: 60 }, (_, i) => 100 + i));
   assert.throws(() => simulate(s, 'nope'), /Unknown strategy/);
   assert.throws(() => simulate(s, 'sma_crossover', { fast: 1 }), /fast must be between/);
-  assert.equal(listStrategies().length, 4);
+  assert.equal(listStrategies().length, 5);
+  assert.ok(listStrategies().some((s) => s.key === 'codex'));
 });

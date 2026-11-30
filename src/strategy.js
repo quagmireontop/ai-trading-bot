@@ -8,6 +8,7 @@ import { read, write, logActivity, getActivity } from './store.js';
 import { currentUser, runAs } from './context.js';
 import { listAccounts } from './accounts.js';
 import { scan, parseQuery } from './screener.js';
+import * as codex from './codex.js';
 
 const clamp = (x, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, x));
 const sma = (arr) => arr.reduce((s, x) => s + x, 0) / arr.length;
@@ -81,7 +82,7 @@ const nextRebalance = (s) => {
 
 export function botStatus() {
   const s = read('bot', {});
-  const mode = s.mode === 'screen' && s.screen?.q ? 'screen' : 'signals';
+  const mode = s.mode === 'codex' ? 'codex' : s.mode === 'screen' && s.screen?.q ? 'screen' : 'signals';
   return {
     enabled: s.enabled ?? (currentUser() ? false : config.bot.autoTrade), // AUTO_TRADE is the owner's default only
     mode,
@@ -100,15 +101,26 @@ export function botStatus() {
       lastRebalance: s.lastRebalance || null,
       nextRebalance: nextRebalance(s),
     }),
+    ...(mode === 'codex' && {
+      codex: {
+        name: codex.NAME, symbol: codex.SYMBOL, timeframe: '1 hour', perTradeUsd: config.bot.maxPositionUsd, checkEveryMinutes: CODEX_CHECK_MINUTES,
+        lastBar: s.codex?.lastBar || null,
+        ...(s.codex?.entry && { entry: s.codex.entry, highest: s.codex.high, trailStop: codex.trailStop(s.codex.entry, s.codex.high, s.codex.dist) }),
+      },
+    }),
     paperOnly: true,
   };
 }
 
-// Switch what the bot trades: 'signals' (news + momentum on the watchlist) or
-// 'screen' (hold the top N results of a screener query, rebalanced on a schedule).
+// Switch what the bot trades: 'signals' (news + momentum on the watchlist),
+// 'screen' (hold the top N results of a screener query, rebalanced on a schedule)
+// or 'codex' (sean's Codex rebalanced strategy on LTC/USD, see codex.js).
 export function setBotStrategy({ mode, q, universe, order, dir, top, rebalanceDays, budget }, source) {
   const s = read('bot', {});
-  if (mode === 'screen') {
+  if (mode === 'codex') {
+    write('bot', { ...s, mode: 'codex' });
+    logActivity(source, 'bot-strategy', { mode: 'codex', name: codex.NAME });
+  } else if (mode === 'screen') {
     if (!q || !String(q).trim()) throw new Error('A screen query is required, e.g. "rsi_14 < 30 and close > sma_200"');
     parseQuery(q); // throws on a bad query before we save it
     const screen = {
@@ -175,6 +187,74 @@ async function runScreenCycle(source, state, held, actions, { force = false } = 
   return { rebalanced: complete, picks, managed: [...managed], asOf: res.asOf };
 }
 
+// ---------- Codex strategy (LTC/USD, hourly) ----------
+// Crypto trades around the clock, so this ignores the stock market's hours. The
+// scheduler runs it every minute so the trailing stop is checked often; buy and
+// short signals are only acted on once per new hourly bar.
+const CODEX_CHECK_MINUTES = 1;
+const CODEX_HOURS = 400; // enough history for SMA 150 plus warm-up
+const codexPositionSymbol = () => (broker.isDemo() ? codex.SYMBOL : codex.SYMBOL.replace('/', ''));
+
+async function runCodexCycle(source, state, actions) {
+  const before = actions.length;
+  const p = codex.resolveParams();
+  const bars = await broker.getCryptoBars(codex.SYMBOL, CODEX_HOURS);
+  if (bars.length < p.smaLen + 2) { actions.push({ note: `Not enough ${codex.SYMBOL} price history yet (${bars.length} hourly bars).` }); return { newBar: false }; }
+  const ind = codex.indicators(bars, p);
+  const bar = ind.at(-1);
+  const prev = state.codex || {};
+  let c = { ...prev };
+  const newBar = c.lastBar !== bar.t;
+  const posSym = codexPositionSymbol();
+  const anyPos = (await broker.getPositions()).find((x) => broker.sameSymbol(x.symbol, codex.SYMBOL) && x.qty > 0);
+  // Only ever manage Litecoin the bot bought itself, never coins you bought.
+  const pos = anyPos && state.owned.has(posSym) ? anyPos : null;
+  const price = await broker.getCryptoPrice(codex.SYMBOL);
+
+  if (!pos && c.entry) c = { lastBar: c.lastBar }; // sold some other way (by hand, stop-loss)
+  if (pos) {
+    if (!c.entry) c = { ...c, entry: pos.avgPrice, entryAt: new Date().toISOString(), high: pos.avgPrice, dist: bar.trail };
+    const barHighs = bars.filter((b) => b.t > c.entryAt).map((b) => b.h);
+    c.high = Math.max(c.high, price, ...barHighs);
+    const stop = codex.trailStop(c.entry, c.high, c.dist);
+    let why = null;
+    if (stop != null && price <= stop) why = `Codex trailing stop: ${codex.SYMBOL} at ${price} fell to the stop ${stop.toFixed(4)} (high ${c.high}, trail ${c.dist.toFixed(4)})`;
+    else if (newBar && bar.short) why = `Codex short signal on the ${bar.t.slice(11, 16)} UTC bar: EMA 9 crossed below VWAP under SMA ${p.smaLen}. Selling to cash (Alpaca can't short crypto)`;
+    if (why) {
+      try {
+        const o = await broker.placeOrder({ symbol: codex.SYMBOL, side: 'sell', qty: pos.qty });
+        state.ordersToday++;
+        state.owned.delete(posSym);
+        c = { lastBar: c.lastBar };
+        actions.push({ symbol: codex.SYMBOL, side: 'sell', orderId: o.id, note: why });
+        logActivity(source, 'order', { symbol: codex.SYMBOL, side: 'sell', qty: pos.qty, reason: why });
+      } catch (e) { actions.push({ symbol: codex.SYMBOL, error: `${why}; sell failed: ${e.message}` }); }
+    } else if (newBar) c.dist = bar.trail; // the script re-sets the trail with the latest ATR each bar
+  }
+
+  const holding = !!c.entry;
+  if (newBar && bar.long && !holding && anyPos && !pos) actions.push({ symbol: codex.SYMBOL, note: `Codex buy signal skipped: you already hold ${codex.SYMBOL} outside the bot` });
+  else if (newBar && bar.long && !holding) {
+    const why = `Codex buy signal on the ${bar.t.slice(11, 16)} UTC bar: EMA 9 crossed above VWAP, close above SMA ${p.smaLen}, RSI ${bar.rsi.toFixed(1)} under ${p.rsiLongMax}`;
+    if (coolingDown(state, posSym)) actions.push({ symbol: codex.SYMBOL, note: `${why}; skipped, sold by stop-loss/take-profit recently` });
+    else if (state.ordersToday >= config.bot.maxOrdersPerDay) actions.push({ note: 'Daily order limit reached.' });
+    else {
+      try {
+        const notional = Math.floor(config.bot.maxPositionUsd);
+        const o = await broker.placeOrder({ symbol: codex.SYMBOL, side: 'buy', notional });
+        state.ordersToday++;
+        state.owned.add(posSym);
+        c = { lastBar: c.lastBar, entry: price, entryAt: new Date().toISOString(), high: price, dist: bar.trail };
+        actions.push({ symbol: codex.SYMBOL, side: 'buy', orderId: o.id, notional, note: why });
+        logActivity(source, 'order', { symbol: codex.SYMBOL, side: 'buy', notional, reason: why });
+      } catch (e) { actions.push({ symbol: codex.SYMBOL, error: `${why}; buy failed: ${e.message}` }); }
+    }
+  }
+  if (actions.length === before) actions.push({ note: c.entry ? `Holding ${codex.SYMBOL}; trailing stop ${codex.trailStop(c.entry, c.high, c.dist)?.toFixed(4) ?? 'not active yet'}.` : `No ${codex.SYMBOL} signal on the latest hourly bar.` });
+  c.lastBar = bar.t;
+  return { newBar, codex: c, price };
+}
+
 export async function runBotCycle(source = 'bot', { force = false } = {}) {
   const clock = await broker.getMarketClock().catch(() => ({ isOpen: false }));
   const mode = botStatus().mode;
@@ -187,12 +267,15 @@ export async function runBotCycle(source = 'bot', { force = false } = {}) {
   const positions = await broker.getPositions();
   const held = new Map(positions.map((p) => [p.symbol, p]));
   let screenResult = null;
+  let codexResult = null;
 
   const state = read('bot', {});
   if (state.day !== today()) Object.assign(state, { day: today(), ordersToday: 0 });
   state.owned = ownedSet(state);
 
-  if (!clock.isOpen) {
+  if (mode === 'codex') {
+    try { codexResult = await runCodexCycle(source, state, actions); } catch (e) { actions.push({ symbol: codex.SYMBOL, error: e.message }); }
+  } else if (!clock.isOpen) {
     actions.push({ note: 'Market is closed; no orders placed.' });
   } else if (mode === 'screen') {
     screenResult = await runScreenCycle(source, state, held, actions, { force });
@@ -227,9 +310,12 @@ export async function runBotCycle(source = 'bot', { force = false } = {}) {
     update.managed = screenResult.managed;
     if (screenResult.rebalanced) update.lastRebalance = new Date().toISOString();
   }
+  if (codexResult?.codex && latest.mode === 'codex') update.codex = codexResult.codex;
   write('bot', { ...latest, ...update });
-  logActivity(source, 'bot-cycle', { mode, ordersPlaced: actions.filter((a) => a.orderId).length, marketOpen: clock.isOpen, errors: actions.filter((a) => a.error).map((a) => `${a.symbol}: ${a.error}`) });
-  return { ranAt: new Date().toISOString(), mode, marketOpen: clock.isOpen, actions, ...(mode === 'signals' ? { signals } : { screen: screenResult }) };
+  // Codex checks its trailing stop every minute; only log the runs that matter.
+  const quiet = mode === 'codex' && source === 'bot' && !codexResult?.newBar && !actions.some((a) => a.orderId || a.error);
+  if (!quiet) logActivity(source, 'bot-cycle', { mode, ordersPlaced: actions.filter((a) => a.orderId).length, marketOpen: clock.isOpen, errors: actions.filter((a) => a.error).map((a) => `${a.symbol}: ${a.error}`) });
+  return { ranAt: new Date().toISOString(), mode, marketOpen: clock.isOpen, actions, ...(mode === 'signals' ? { signals } : mode === 'codex' ? { codex: codexResult?.codex ?? null } : { screen: screenResult }) };
 }
 
 // Stop-loss / take-profit: sell a whole position once its gain or loss since
@@ -305,7 +391,7 @@ export function startScheduler() {
   const tickOne = async (key) => {
     const s = botStatus();
     if (!s.enabled || running.has(key)) return;
-    const cycleDue = since(s.lastRun) >= s.intervalMinutes * 60000;
+    const cycleDue = since(s.lastRun) >= (s.mode === 'codex' ? CODEX_CHECK_MINUTES : s.intervalMinutes) * 60000;
     const riskDue = s.risk.enabled && since(s.risk.lastCheck) >= RISK_CHECK_MINUTES * 60000;
     if (!cycleDue && !riskDue) return;
     running.add(key);

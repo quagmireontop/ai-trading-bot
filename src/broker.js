@@ -154,18 +154,64 @@ export async function getBarsMulti(symbols, days = 500) {
   return out;
 }
 
+// ---------- Crypto (used by the Codex strategy) ----------
+// Crypto symbols are written with a slash, e.g. "LTC/USD". Alpaca reports the
+// position without it ("LTCUSD"), so compare with sameSymbol().
+export const isCrypto = (symbol) => String(symbol).includes('/');
+export const sameSymbol = (a, b) => String(a).toUpperCase().replace('/', '') === String(b).toUpperCase().replace('/', '');
+
+function demoHourlyBars(symbol, hours) {
+  const now = Math.floor(Date.now() / 3600000);
+  let price = 80 + seeded(symbol, 0) * 40;
+  const bars = [];
+  for (let h = now - hours; h < now; h++) {
+    const open = price;
+    price = Math.max(1, price * (1 + (seeded(symbol, h) - 0.5) * 0.012));
+    const hi = Math.max(open, price) * (1 + seeded(symbol, h + 0.5) * 0.004);
+    const lo = Math.min(open, price) * (1 - seeded(symbol, h + 0.25) * 0.004);
+    bars.push({ t: new Date(h * 3600000).toISOString(), o: open, h: hi, l: lo, c: price, v: 100 + seeded(symbol, h + 0.75) * 1000 });
+  }
+  return bars;
+}
+
+// Hourly crypto bars, oldest first. Only bars that have fully closed.
+export async function getCryptoBars(symbol, hours = 400) {
+  symbol = symbol.toUpperCase();
+  if (isDemo()) return demoHourlyBars(symbol, hours);
+  const start = new Date(Date.now() - (hours + 2) * 3600000).toISOString();
+  const bars = [];
+  let token = '';
+  do {
+    const r = await market(`/v1beta3/crypto/us/bars?symbols=${encodeURIComponent(symbol)}&timeframe=1Hour&start=${start}&limit=10000${token ? `&page_token=${token}` : ''}`);
+    bars.push(...(r.bars?.[symbol] || []));
+    token = r.next_page_token || '';
+  } while (token);
+  const closedBefore = Date.now() - 3600000;
+  return bars.filter((b) => new Date(b.t).getTime() <= closedBefore).slice(-hours);
+}
+
+export async function getCryptoPrice(symbol) {
+  symbol = symbol.toUpperCase();
+  if (isDemo()) return demoHourlyBars(symbol, 1).at(-1).c;
+  const r = await market(`/v1beta3/crypto/us/latest/trades?symbols=${encodeURIComponent(symbol)}`);
+  const p = r.trades?.[symbol]?.p;
+  if (!p) throw new Error(`No latest price for ${symbol}`);
+  return +p;
+}
+
 export async function placeOrder({ symbol, side, qty, notional, type = 'market', limitPrice }) {
   symbol = symbol.toUpperCase();
+  const crypto = isCrypto(symbol);
   if (!['buy', 'sell'].includes(side)) throw new Error('side must be buy or sell');
   if (!qty && !notional) throw new Error('Provide qty (shares) or notional (dollars)');
   if (type === 'limit' && !limitPrice) throw new Error('limitPrice is required for limit orders');
-  const orderValue = notional ?? qty * (limitPrice ?? (await getQuote(symbol)).price);
+  const orderValue = notional ?? qty * (limitPrice ?? (crypto ? await getCryptoPrice(symbol) : (await getQuote(symbol)).price));
   if (side === 'buy' && orderValue > config.bot.maxPositionUsd) {
     throw new Error(`Order value $${orderValue.toFixed(2)} is over the MAX_POSITION_USD safety limit of $${config.bot.maxPositionUsd}`);
   }
 
   if (!isDemo()) {
-    const body = { symbol, side, type, time_in_force: 'day' };
+    const body = { symbol, side, type, time_in_force: crypto ? 'gtc' : 'day' }; // crypto doesn't take "day"
     if (notional) body.notional = String(notional); else body.qty = String(qty);
     if (type === 'limit') body.limit_price = String(limitPrice);
     const o = await trading('/v2/orders', { method: 'POST', body });
@@ -174,7 +220,7 @@ export async function placeOrder({ symbol, side, qty, notional, type = 'market',
 
   // Demo: fill market orders instantly at the simulated price.
   const s = demoState();
-  const price = type === 'limit' ? limitPrice : demoPrice(symbol);
+  const price = type === 'limit' ? limitPrice : crypto ? await getCryptoPrice(symbol) : demoPrice(symbol);
   const shares = qty ?? +(notional / price).toFixed(4);
   const cost = shares * price;
   const pos = s.positions[symbol] ?? { qty: 0, avgPrice: 0 };

@@ -44,7 +44,7 @@ async function loadStatus() {
   $('#mode').title = s.demoMode ? 'No Alpaca keys found: simulated portfolio and prices' : 'Connected to Alpaca paper trading';
   $('#market').textContent = s.clock?.demo ? 'Simulated market' : s.clock?.isOpen ? 'Market open' : 'Market closed';
   $('#botToggle').checked = s.bot.enabled;
-  $('#botToggle').title = `${s.bot.mode === 'screen' ? 'Trades your screen' : 'Trades news signals'} · checks every ${s.bot.intervalMinutes} min · max $${s.bot.maxPositionUsd}/position · ${s.bot.ordersToday}/${s.bot.maxOrdersPerDay} orders today`;
+  $('#botToggle').title = `${s.bot.mode === 'codex' ? `Trades your Codex strategy on ${s.bot.codex.symbol}` : s.bot.mode === 'screen' ? 'Trades your screen' : 'Trades news signals'} · checks every ${s.bot.mode === 'codex' ? s.bot.codex.checkEveryMinutes : s.bot.intervalMinutes} min · max $${s.bot.maxPositionUsd}/position · ${s.bot.ordersToday}/${s.bot.maxOrdersPerDay} orders today`;
   renderBotMode(s.bot);
   renderRisk(s.bot.risk);
 }
@@ -73,8 +73,22 @@ $('#riskForm').addEventListener('submit', async (e) => {
 
 function renderBotMode(b) {
   const on = b.enabled ? '' : ' <span class="muted">(bot is off: turn on the switch at the top to start)</span>';
+  if (b.mode === 'codex') {
+    const c = b.codex;
+    const held = c.entry ? ` Holding since ${usd(c.entry)}, high ${usd(c.highest)}, trailing stop ${c.trailStop != null ? usd(c.trailStop) : 'not active yet'}.` : ' Not holding right now.';
+    $('#botMode').innerHTML = `The bot is trading your <strong>${esc(c.name)}</strong> strategy: ${usd(c.perTradeUsd)} per trade, checked every minute around the clock.${held}${on} <button type="button" id="useSignals" class="link">Switch back to news signals</button>`;
+    $('#useSignals').onclick = async () => {
+      if (!confirm('Switch the bot back to news signals? Any Litecoin it holds stays in your account until you sell it.')) return;
+      try { await api('/bot/strategy', { method: 'POST', body: { mode: 'signals' } }); loadStatus(); loadActivity(); } catch (err) { alert(err.message); }
+    };
+    return;
+  }
   if (b.mode !== 'screen') {
-    $('#botMode').innerHTML = `The bot trades these news signals on your watchlist.${on}`;
+    $('#botMode').innerHTML = `The bot trades these news signals on your watchlist.${on} <button type="button" id="useCodex" class="link">Switch to my Codex strategy (Litecoin)</button>`;
+    $('#useCodex').onclick = async () => {
+      if (!confirm('Switch the bot to your Codex rebalanced strategy? It trades LTC/USD on 1-hour bars around the clock, buy side only, using your max per position. Stocks the bot holds stay in your account.')) return;
+      try { await api('/bot/strategy', { method: 'POST', body: { mode: 'codex' } }); loadStatus(); loadActivity(); } catch (err) { alert(err.message); }
+    };
     return;
   }
   const every = { 5: 'weekly', 21: 'monthly', 63: 'quarterly' }[b.screen.rebalanceDays] || `every ${b.screen.rebalanceDays} trading days`;
@@ -158,7 +172,7 @@ async function loadActivity() {
   $('#activity').innerHTML = items.length ? items.map((a) => {
     let what = a.action;
     if (a.action === 'order') what = `${a.side} ${a.symbol} ${a.qty ? `${+(+a.qty).toFixed(4)} sh` : usd(a.notional)}`;
-    if (a.action === 'bot-strategy') what = a.mode === 'screen' ? `bot now trades screen: ${a.q} (top ${a.top})` : 'bot now trades news signals';
+    if (a.action === 'bot-strategy') what = a.mode === 'codex' ? `bot now trades ${a.name || 'your Codex strategy'}` : a.mode === 'screen' ? `bot now trades screen: ${a.q} (top ${a.top})` : 'bot now trades news signals';
     if (a.action === 'bot-risk') what = a.enabled ? `stop-loss ${a.stopLossPct || 'off'}${a.stopLossPct ? '%' : ''} · take-profit ${a.takeProfitPct || 'off'}${a.takeProfitPct ? '%' : ''} · ${a.scope === 'all' ? 'all positions' : "bot's trades"}` : 'stop-loss and take-profit off';
     if (a.action === 'bot-cycle') what = `bot run · ${a.ordersPlaced} order(s)${a.marketOpen === false ? ' · market closed' : ''}`;
     return `<li><span><span class="src ${esc(a.source)}">${esc(label[a.source] || a.source)}</span> <span class="muted">${ago(a.time)}</span></span>
